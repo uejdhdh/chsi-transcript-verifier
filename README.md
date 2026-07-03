@@ -1,5 +1,7 @@
 # 学信网成绩单验证大师 (CHSI Transcript Verifier)
 
+[![GitHub](https://img.shields.io/badge/GitHub-uejdhdh%2Fchsi--transcript--verifier-blue)](https://github.com/uejdhdh/chsi-transcript-verifier)
+
 > 自动对照原始成绩单PDF与学信网上传版Excel，精准检测课程学期划分、成绩、学分等差异，确保上传数据与原始成绩单一模一样。
 
 ## 解决的问题
