@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+dist/
+build/
+.env
+*.xls
+*.xlsx
+*.pdf
+*.txt
+*.json
+!requirements.txt
+.DS_Store
