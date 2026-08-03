@@ -5,10 +5,14 @@ __pycache__/
 dist/
 build/
 .env
+.pytest_cache/
 *.xls
 *.xlsx
 *.pdf
 *.txt
-*.json
 !requirements.txt
+# JSON: allow config files and test fixtures, ignore output data
+*.json
+!tsconfig.json
+!package.json
 .DS_Store

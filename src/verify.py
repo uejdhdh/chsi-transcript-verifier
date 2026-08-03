@@ -1,108 +1,142 @@
 # -*- coding: utf-8 -*-
 """
 验证模块 - 对照PDF原始成绩单与学信网上传版Excel
+
+Uses the new universal parser internally for PDF extraction,
+while preserving the v1.x argparse CLI for backward compatibility.
 """
-import sys
-import os
+
+from __future__ import annotations
+
 import json
-import xlrd
+import sys
 from collections import defaultdict
+from typing import Any, Dict, List, Optional
 
-# Add parent to path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.extract_pdf import extract_courses, get_semester_summary
+import xlrd
+
+from src.parser.pdf_parser import PdfParser
 
 
-def read_excel_courses(excel_path, lang='cn'):
-    """
-    读取学信网上传版Excel文件中的课程数据。
+# ---------------------------------------------------------------------------
+# Excel reading (unchanged from v1.x)
+# ---------------------------------------------------------------------------
+
+
+def read_excel_courses(excel_path: str, lang: str = "cn") -> List[Dict[str, Any]]:
+    """Read course data from a CHSI uploaded Excel file.
 
     Args:
-        excel_path: Excel文件路径 (.xls 或 .xlsx)
-        lang: 'cn' 中文版, 'bilingual' 中英双语版
+        excel_path: Path to .xls or .xlsx file.
+        lang: ``"cn"`` for Chinese (7 columns) or ``"bilingual"`` for
+            bilingual format (13 columns).
 
     Returns:
-        list of dict: 课程数据
+        List of course dicts with keys: name, score, credit, category,
+        semester, row (1-indexed Excel row).
     """
     wb = xlrd.open_workbook(excel_path)
     sheet = wb.sheets()[0]
 
-    courses = []
+    courses: List[Dict[str, Any]] = []
 
-    if lang == 'bilingual':
+    if lang == "bilingual":
         # 中英双语版: 13列
-        # 中文课程名(0), 英文课程名(1), 中文分数(2), 英文分数(3),
-        # 中文学分(4), 英文学分(5), 中文学时(6), 英文学时(7),
-        # 中文学时单位(8), 英文学时单位(9), 中文课程类别(10),
-        # 英文课程类别(11), 中文学期(12)
         for i in range(1, sheet.nrows):
             name = str(sheet.cell_value(i, 0)).strip()
             if not name:
                 continue
             courses.append({
-                'name': name,
-                'score': _clean_score(str(sheet.cell_value(i, 2)).strip()),
-                'credit': _clean_score(str(sheet.cell_value(i, 4)).strip()),
-                'category': str(sheet.cell_value(i, 10)).strip(),
-                'semester': str(sheet.cell_value(i, 12)).strip(),
-                'row': i + 1,
+                "name": name,
+                "score": _clean_score(str(sheet.cell_value(i, 2)).strip()),
+                "credit": _clean_score(str(sheet.cell_value(i, 4)).strip()),
+                "category": str(sheet.cell_value(i, 10)).strip(),
+                "semester": str(sheet.cell_value(i, 12)).strip(),
+                "row": i + 1,
             })
     else:
         # 中文版: 7列
-        # 课程名(0), 分数(1), 学分(2), 学时(3), 学时单位(4), 课程类别(5), 学期(6)
         for i in range(1, sheet.nrows):
             name = str(sheet.cell_value(i, 0)).strip()
             if not name:
                 continue
             courses.append({
-                'name': name,
-                'score': _clean_score(str(sheet.cell_value(i, 1)).strip()),
-                'credit': _clean_score(str(sheet.cell_value(i, 2)).strip()),
-                'category': str(sheet.cell_value(i, 5)).strip(),
-                'semester': str(sheet.cell_value(i, 6)).strip(),
-                'row': i + 1,
+                "name": name,
+                "score": _clean_score(str(sheet.cell_value(i, 1)).strip()),
+                "credit": _clean_score(str(sheet.cell_value(i, 2)).strip()),
+                "category": str(sheet.cell_value(i, 5)).strip(),
+                "semester": str(sheet.cell_value(i, 6)).strip(),
+                "row": i + 1,
             })
 
     return courses
 
 
-def _clean_score(val):
-    """清理分数/学分格式"""
-    if val.endswith('.0'):
+def _clean_score(val: str) -> str:
+    """Strip trailing .0 from score/credit string values."""
+    if val.endswith(".0"):
         return val[:-2]
     return val
 
 
-def compare(pdf_courses, excel_courses):
-    """
-    逐项对照PDF和Excel中的课程。
+# ---------------------------------------------------------------------------
+# New API: compare using Transcript model
+# ---------------------------------------------------------------------------
+
+
+def compare_transcripts(
+    pdf_courses: List[Dict[str, Any]],
+    excel_courses: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compare PDF and Excel courses (delegates to ``compare()``).
+
+    Args:
+        pdf_courses: List of course dicts from PDF parsing.
+        excel_courses: List of course dicts from Excel reading.
 
     Returns:
-        dict: {
-            'errors': list of error dicts,
-            'warnings': list of warning dicts,
-            'summary': semester-by-semester summary
-        }
+        Result dict with ``errors``, ``warnings``, and summary fields.
     """
-    errors = []
-    warnings = []
+    return compare(pdf_courses, excel_courses)
 
-    # 建立Excel课程查找表（模糊匹配）
-    excel_lookup = {}
+
+# ---------------------------------------------------------------------------
+# Core comparison logic (unchanged from v1.x)
+# ---------------------------------------------------------------------------
+
+
+def compare(
+    pdf_courses: List[Dict[str, Any]],
+    excel_courses: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compare PDF-extracted courses against Excel courses.
+
+    Args:
+        pdf_courses: List of course dicts from PDF.
+        excel_courses: List of course dicts from Excel.
+
+    Returns:
+        Dict with keys: errors, warnings, pdf_summary, excel_summary,
+        total_pdf, total_excel.
+    """
+    errors: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
+
+    # Build Excel lookup table
+    excel_lookup: Dict[str, Dict[str, Any]] = {}
     for c in excel_courses:
-        excel_lookup[c['name']] = c
+        excel_lookup[c["name"]] = c
 
-    # PDF到Excel的匹配
-    matched_excel = set()
+    matched_excel: set = set()
 
     for pdf_c in pdf_courses:
-        pdf_name = pdf_c.get('name', '')
-        pdf_sem = pdf_c.get('semester', '')
-        pdf_score = str(pdf_c.get('score', ''))
-        pdf_credit = str(pdf_c.get('credit', ''))
-        pdf_cat = pdf_c.get('category', '')
+        pdf_name = pdf_c.get("name", "")
+        pdf_sem = pdf_c.get("semester", "")
+        pdf_score = str(pdf_c.get("score", ""))
+        pdf_credit = str(pdf_c.get("credit", ""))
+        pdf_cat = pdf_c.get("category", "")
 
-        # 精确匹配或模糊匹配
+        # Exact or fuzzy match
         excel_c = excel_lookup.get(pdf_name)
         if not excel_c:
             for ename, ec in excel_lookup.items():
@@ -112,86 +146,139 @@ def compare(pdf_courses, excel_courses):
 
         if not excel_c:
             errors.append({
-                'type': 'missing',
-                'course': pdf_name,
-                'pdf_semester': pdf_sem,
-                'message': f'PDF中有「{pdf_name}」({pdf_sem})，但Excel中找不到',
+                "type": "missing",
+                "course": pdf_name,
+                "pdf_semester": pdf_sem,
+                "message": f"PDF中有「{pdf_name}」({pdf_sem})，但Excel中找不到",
             })
             continue
 
-        matched_excel.add(excel_c['name'])
+        matched_excel.add(excel_c["name"])
 
-        # 检查学期
-        if excel_c['semester'] != pdf_sem:
+        # Check semester
+        if excel_c["semester"] != pdf_sem:
             errors.append({
-                'type': 'semester',
-                'course': pdf_name,
-                'pdf_value': pdf_sem,
-                'excel_value': excel_c['semester'],
-                'message': f'学期错误: 「{pdf_name}」→ PDF={pdf_sem}, Excel={excel_c["semester"]}',
+                "type": "semester",
+                "course": pdf_name,
+                "pdf_value": pdf_sem,
+                "excel_value": excel_c["semester"],
+                "message": (
+                    f"学期错误: 「{pdf_name}」→ "
+                    f"PDF={pdf_sem}, Excel={excel_c['semester']}"
+                ),
             })
 
-        # 检查成绩
-        ex_score = _clean_score(str(excel_c['score']))
+        # Check score
+        ex_score = _clean_score(str(excel_c["score"]))
         if ex_score != pdf_score:
             errors.append({
-                'type': 'score',
-                'course': pdf_name,
-                'pdf_value': pdf_score,
-                'excel_value': excel_c['score'],
-                'message': f'成绩错误: 「{pdf_name}」→ PDF={pdf_score}, Excel={excel_c["score"]}',
+                "type": "score",
+                "course": pdf_name,
+                "pdf_value": pdf_score,
+                "excel_value": excel_c["score"],
+                "message": (
+                    f"成绩错误: 「{pdf_name}」→ "
+                    f"PDF={pdf_score}, Excel={excel_c['score']}"
+                ),
             })
 
-        # 检查学分
-        ex_credit = _clean_score(str(excel_c['credit']))
+        # Check credit
+        ex_credit = _clean_score(str(excel_c["credit"]))
         if ex_credit != pdf_credit:
             errors.append({
-                'type': 'credit',
-                'course': pdf_name,
-                'pdf_value': pdf_credit,
-                'excel_value': excel_c['credit'],
-                'message': f'学分错误: 「{pdf_name}」→ PDF={pdf_credit}, Excel={excel_c["credit"]}',
+                "type": "credit",
+                "course": pdf_name,
+                "pdf_value": pdf_credit,
+                "excel_value": excel_c["credit"],
+                "message": (
+                    f"学分错误: 「{pdf_name}」→ "
+                    f"PDF={pdf_credit}, Excel={excel_c['credit']}"
+                ),
             })
 
-        # 检查类别
-        if excel_c['category'] != pdf_cat:
+        # Check category
+        if excel_c["category"] != pdf_cat:
             errors.append({
-                'type': 'category',
-                'course': pdf_name,
-                'pdf_value': pdf_cat,
-                'excel_value': excel_c['category'],
-                'message': f'类别错误: 「{pdf_name}」→ PDF={pdf_cat}, Excel={excel_c["category"]}',
+                "type": "category",
+                "course": pdf_name,
+                "pdf_value": pdf_cat,
+                "excel_value": excel_c["category"],
+                "message": (
+                    f"类别错误: 「{pdf_name}」→ "
+                    f"PDF={pdf_cat}, Excel={excel_c['category']}"
+                ),
             })
 
-    # 检查Excel中多余的课程
+    # Check for extra courses in Excel
     for ename in excel_lookup:
         if ename not in matched_excel:
             ec = excel_lookup[ename]
             warnings.append({
-                'type': 'extra',
-                'course': ename,
-                'excel_semester': ec['semester'],
-                'message': f'Excel中多余课程: 「{ename}」，PDF中不存在',
+                "type": "extra",
+                "course": ename,
+                "excel_semester": ec["semester"],
+                "message": f"Excel中多余课程: 「{ename}」，PDF中不存在",
             })
 
-    # 按学期汇总
-    pdf_summary = get_semester_summary(pdf_courses)
-    excel_summary = defaultdict(list)
+    # Semester summaries
+    pdf_summary = _summarize_by_semester(pdf_courses)
+    excel_summary: Dict[str, int] = defaultdict(int)
     for c in excel_courses:
-        excel_summary[c['semester']].append(c)
+        excel_summary[c["semester"]] += 1
 
     return {
-        'errors': errors,
-        'warnings': warnings,
-        'pdf_summary': {s: len(cs) for s, cs in pdf_summary.items()},
-        'excel_summary': {s: len(cs) for s, cs in excel_summary.items()},
-        'total_pdf': len(pdf_courses),
-        'total_excel': len(excel_courses),
+        "errors": errors,
+        "warnings": warnings,
+        "pdf_summary": pdf_summary,
+        "excel_summary": dict(excel_summary),
+        "total_pdf": len(pdf_courses),
+        "total_excel": len(excel_courses),
     }
 
 
-def print_report(result):
-    """打印可读的验证报告"""
+def _summarize_by_semester(courses: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Count courses per semester in presentation order."""
+    from collections import OrderedDict
+
+    sem_order = [
+        "2022-2023-1", "2022-2023-2",
+        "2023-2024-1", "2023-2024-2",
+        "2024-2025-1", "2024-2025-2",
+        "2025-2026-1", "2025-2026-2",
+    ]
+
+    summary: Dict[str, int] = OrderedDict()
+    seen_sems: set = set()
+
+    for sem in sem_order:
+        count = sum(1 for c in courses if c.get("semester") == sem)
+        if count > 0:
+            summary[sem] = count
+            seen_sems.add(sem)
+
+    for c in courses:
+        sem = c.get("semester", "")
+        if sem and sem not in seen_sems:
+            summary[sem] = 1
+            seen_sems.add(sem)
+
+    return dict(summary)
+
+
+# ---------------------------------------------------------------------------
+# Report printing (unchanged from v1.x)
+# ---------------------------------------------------------------------------
+
+
+def print_report(result: Dict[str, Any]) -> bool:
+    """Print a human-readable verification report.
+
+    Args:
+        result: Output from ``compare()``.
+
+    Returns:
+        True if no errors were found.
+    """
     print("=" * 70)
     print("  学信网成绩单验证报告")
     print("=" * 70)
@@ -199,17 +286,18 @@ def print_report(result):
     print(f"  学信网Excel:   {result['total_excel']}门课程")
     print()
 
-    # 各学期数量对比
-    all_sems = sorted(set(list(result['pdf_summary'].keys()) +
-                          list(result['excel_summary'].keys())))
+    # Semester-by-semester comparison
+    all_sems = sorted(
+        set(list(result["pdf_summary"].keys()) + list(result["excel_summary"].keys()))
+    )
     for sem in all_sems:
-        pdf_n = result['pdf_summary'].get(sem, 0)
-        ex_n = result['excel_summary'].get(sem, 0)
+        pdf_n = result["pdf_summary"].get(sem, 0)
+        ex_n = result["excel_summary"].get(sem, 0)
         ok = "✓" if pdf_n == ex_n else "✗"
         print(f"  [{sem}] PDF={pdf_n}门, Excel={ex_n}门 {ok}")
 
-    errors = result['errors']
-    warnings = result['warnings']
+    errors = result["errors"]
+    warnings = result["warnings"]
 
     if errors:
         print(f"\n  🔴 发现 {len(errors)} 个错误:")
@@ -228,23 +316,42 @@ def print_report(result):
     return len(errors) == 0
 
 
-def main():
+# ---------------------------------------------------------------------------
+# Legacy CLI (backward compatible)
+# ---------------------------------------------------------------------------
+
+
+def main() -> None:
+    """Legacy CLI entry point using argparse.
+
+    Maintains backward compatibility with v1.x usage::
+
+        python src/verify.py --pdf transcript.pdf --excel upload.xls
+    """
     import argparse
 
-    parser = argparse.ArgumentParser(description='学信网成绩单验证工具')
-    parser.add_argument('--pdf', required=True, help='PDF成绩单路径')
-    parser.add_argument('--excel', required=True, help='学信网上传版Excel路径')
-    parser.add_argument('--lang', default='cn',
-                        choices=['cn', 'en', 'bilingual'],
-                        help='语言版本 (cn/en/bilingual)')
-    parser.add_argument('--json', action='store_true',
-                        help='输出JSON格式报告')
+    parser = argparse.ArgumentParser(description="学信网成绩单验证工具")
+    parser.add_argument("--pdf", required=True, help="PDF成绩单路径")
+    parser.add_argument("--excel", required=True, help="学信网上传版Excel路径")
+    parser.add_argument(
+        "--lang",
+        default="cn",
+        choices=["cn", "en", "bilingual"],
+        help="语言版本 (cn/en/bilingual)",
+    )
+    parser.add_argument("--json", action="store_true", help="输出JSON格式报告")
     args = parser.parse_args()
 
-    pdf_courses = extract_courses(args.pdf, lang='cn' if args.lang != 'en' else 'en')
+    # Use new parser internally
+    pdf_parser_obj = PdfParser(
+        lang="cn" if args.lang != "en" else "en"
+    )
+    transcript = pdf_parser_obj.parse(args.pdf)
+    pdf_courses = transcript.to_dicts()
+
     excel_courses = read_excel_courses(
         args.excel,
-        lang='bilingual' if args.lang == 'bilingual' else 'cn'
+        lang="bilingual" if args.lang == "bilingual" else "cn",
     )
 
     result = compare(pdf_courses, excel_courses)
@@ -256,5 +363,5 @@ def main():
         sys.exit(0 if ok else 1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
